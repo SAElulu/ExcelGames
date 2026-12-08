@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Détente.xlsx</title>
+  <meta name="claude:search" content="Un hub de mini casse-têtes logiques déguisé en tableur façon Excel, avec feuilles, ruban et barre de formule. On y joue au puzzle du jour ou à 60 niveaux par jeu : couronnes, binaire, tracé de chemin, somme cible, logigraphe en pixels, devinettes et serpent. Classement entre amis, mode sombre et mode difficile.">
   <meta name="description" content="Un classeur de mini casse-têtes relaxants, à jouer seul ou entre amis.">
   <meta name="theme-color" content="#217346">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23217346'/%3E%3Cpath d='M8 8h16v16H8z' fill='none' stroke='%23fff' stroke-width='2'/%3E%3Cpath d='M8 13.3h16M8 18.6h16M13.3 8v16M18.6 8v16' stroke='%23fff' stroke-width='1.2' opacity='.8'/%3E%3C/svg%3E">
@@ -285,15 +286,19 @@ body.noanim *, body.noanim *::before, body.noanim *::after { animation-duration:
 /* liaison */
 .b-path .gcell { cursor: crosshair; }
 .b-path .gcell.on { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.b-path .gcell.wr { border-right: 4px solid #3b3a39; }
-.b-path .gcell.wl { border-left: 4px solid #3b3a39; }
-.b-path .gcell.wb { border-bottom: 4px solid #3b3a39; }
-.b-path .gcell.wt { border-top: 4px solid #3b3a39; }
-:root[data-theme="dark"] .b-path .gcell[class*="w"] { border-color: rgba(255,255,255,.1); }
+.b-path { --wall: #3b3a39; --path: var(--accent); --dot: #1b1a19; --dot-t: #fff; }
+:root[data-theme="dark"] .b-path { --wall: #e8e6e3; --path: color-mix(in srgb, var(--accent) 55%, #fff); --dot: #f0f0f0; --dot-t: #1b1a19; border-color: #8a8886; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .b-path { --wall: #e8e6e3; --path: color-mix(in srgb, var(--accent) 55%, #fff); --dot: #f0f0f0; --dot-t: #1b1a19; border-color: #8a8886; }
+}
+.b-path .gcell.wr { border-right: 4px solid var(--wall); }
+.b-path .gcell.wl { border-left: 4px solid var(--wall); }
+.b-path .gcell.wb { border-bottom: 4px solid var(--wall); }
+.b-path .gcell.wt { border-top: 4px solid var(--wall); }
 .pathsvg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-.pline { fill: none; stroke: var(--accent); stroke-width: .38; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
-.pnum { position: relative; z-index: 3; width: 62%; height: 62%; border-radius: 50%; background: #1b1a19; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: calc(var(--cs) * .34); pointer-events: none; }
-.b-path .gcell.head .pnum, .b-path .gcell.on .pnum { background: var(--accent-d); box-shadow: 0 0 0 3px var(--bg); }
+.pline { fill: none; stroke: var(--path, var(--accent)); stroke-width: .38; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
+.pnum { position: relative; z-index: 3; width: 62%; height: 62%; border-radius: 50%; background: var(--dot, #1b1a19); color: var(--dot-t, #fff); display: grid; place-items: center; font-weight: 700; font-size: calc(var(--cs) * .34); pointer-events: none; }
+.b-path .gcell.head .pnum, .b-path .gcell.on .pnum { color: #fff; background: var(--accent-d); box-shadow: 0 0 0 3px var(--bg); }
 
 /* somme */
 .b-sum .gcell { font-weight: 600; font-size: calc(var(--cs) * .42); }
@@ -820,7 +825,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
   /* ---------- Joueurs ---------- */
   const PLAYER_COLORS = ['#217346', '#2b6cb0', '#c05621', '#805ad5', '#b83280', '#2c7a7b', '#975a16', '#c53030'];
   // La bande : liste fixe, pas besoin d'en ajouter
-  const FIXED_PLAYERS = ['Lucas', 'Rémi', 'Baptou', 'Anouchka'];
+  const FIXED_PLAYERS = ['Lucas', 'Rémi', 'Baptou', 'Anouchka', 'Thomas'];
   const players = {
     list() { return FIXED_PLAYERS.slice(); },
     add(name) {
@@ -1256,18 +1261,74 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     })(0);
     return n;
   }
-  function genBinaire(rng, N, nCons, extra) {
+  /* Solveur « humain » : uniquement des déductions, jamais d'essai.
+     Règles simples : paire → bords opposés, X_X → milieu opposé, quota atteint → reste opposé, « = » / « × ».
+     adv (Difficile) : en plus, analyse d'une seule ligne (une case est forcée si l'autre valeur casse la ligne). */
+  const binLinesCache = {};
+  function binLines(N) {
+    if (binLinesCache[N]) return binLinesCache[N];
+    const out = [];
+    for (let m = 0; m < 1 << N; m++) {
+      const l = []; let ones = 0, ok = true;
+      for (let k = 0; k < N; k++) { const v = (m >> k & 1) ? 1 : 2; l.push(v); if (v === 1) ones++; if (k >= 2 && l[k - 1] === v && l[k - 2] === v) ok = false; }
+      if (ok && ones === N / 2) out.push(l);
+    }
+    return (binLinesCache[N] = out);
+  }
+  function binLogic(N, givens, consList, adv) {
+    const g = givens.slice();
+    const lines = [];
+    for (let r = 0; r < N; r++) lines.push([...Array(N).keys()].map((k) => r * N + k));
+    for (let c = 0; c < N; c++) lines.push([...Array(N).keys()].map((k) => k * N + c));
+    const set = (i, v) => { if (g[i] === v) return false; if (g[i]) throw 0; g[i] = v; return true; };
+    try {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const L of lines) {
+          for (let k = 0; k < N; k++) {
+            const a = g[L[k]]; if (!a) continue; const o = 3 - a;
+            if (k + 1 < N && g[L[k + 1]] === a) { if (k > 0) changed = set(L[k - 1], o) || changed; if (k + 2 < N) changed = set(L[k + 2], o) || changed; }
+            if (k + 2 < N && g[L[k + 2]] === a) changed = set(L[k + 1], o) || changed;
+          }
+          for (const v of [1, 2]) {
+            const n = L.filter((i) => g[i] === v).length;
+            if (n > N / 2) throw 0;
+            if (n === N / 2) L.forEach((i) => { if (!g[i]) changed = set(i, 3 - v) || changed; });
+          }
+        }
+        for (const k of consList) {
+          if (g[k.a] && !g[k.b]) changed = set(k.b, k.t === '=' ? g[k.a] : 3 - g[k.a]) || changed;
+          else if (g[k.b] && !g[k.a]) changed = set(k.a, k.t === '=' ? g[k.b] : 3 - g[k.b]) || changed;
+          else if (g[k.a] && g[k.b] && (k.t === '=') !== (g[k.a] === g[k.b])) throw 0;
+        }
+        if (changed || !adv) continue;
+        for (const L of lines) {
+          if (L.every((i) => g[i])) continue;
+          const pos = new Map(L.map((i, k) => [i, k]));
+          const inner = consList.filter((k) => pos.has(k.a) && pos.has(k.b));
+          const fits = binLines(N).filter((l) => L.every((i, k) => !g[i] || g[i] === l[k]) && inner.every((k) => (k.t === '=') === (l[pos.get(k.a)] === l[pos.get(k.b)])));
+          if (!fits.length) throw 0;
+          L.forEach((i, k) => { if (!g[i] && fits.every((l) => l[k] === fits[0][k])) changed = set(i, fits[0][k]) || changed; });
+          if (changed) break; // on repasse d'abord par les règles simples
+        }
+      }
+    } catch (e) { return false; }
+    return g.every(Boolean);
+  }
+  function genBinaire(rng, N, nCons, extra, adv) {
     const sol = binFull(rng, N);
     const edges = [];
     for (let i = 0; i < N * N; i++) { if (i % N < N - 1) edges.push([i, i + 1]); if (i + N < N * N) edges.push([i, i + N]); }
     rng.shuffle(edges);
     const cons = edges.slice(0, nCons == null ? 7 + rng.int(5) : nCons).map(([a, b]) => ({ a, b, t: sol[a] === sol[b] ? '=' : '×' }));
     const giv = sol.slice();
+    // on retire des cases tant que la grille se résout par pure déduction (donc solution unique, sans essai)
     for (const i of rng.shuffle([...Array(N * N).keys()])) {
       const keep = giv[i]; giv[i] = 0;
-      if (binCount(N, giv, cons, 2) !== 1) giv[i] = keep;
+      if (!binLogic(N, giv, cons, adv)) giv[i] = keep;
     }
-    // un peu de douceur : on rajoute 2 cases données
+    // un peu de douceur : on rajoute quelques cases données
     const empt = rng.shuffle(giv.map((v, i) => (v ? -1 : i)).filter((i) => i >= 0));
     empt.slice(0, extra == null ? 2 : extra).forEach((i) => (giv[i] = sol[i]));
     return { sol, giv, cons };
@@ -1288,7 +1349,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
       const N = api.hard ? 8 : (api.mode === 'level' && api.level > 40 ? 8 : 6);
       const nCons = api.hard ? 6 + api.rng.int(4) : N === 8 ? 10 + api.rng.int(4) : 7 + api.rng.int(5);
       const extra = api.hard ? 0 : N === 8 ? 4 : Math.round(3 - 3 * t);
-      const P = genBinaire(api.rng, N, nCons, extra);
+      const P = genBinaire(api.rng, N, nCons, extra, api.hard);
       let st = P.giv.slice(), done = false;
       const hist = history(() => st, (s) => { st = s; render(); });
       const board = boardWrap(N, 'b-bin');
@@ -1630,26 +1691,41 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     }
     return g.every((v) => v !== -1);
   }
+  // un dessin n'est jamais symétrique (ni gauche/droite, ni haut/bas, ni en diagonale)
+  function pixSymmetric(g, N) {
+    const at = (r, c) => g[r * N + c];
+    let lr = true, tb = true, rot = true, dg = true;
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      if (at(r, c) !== at(r, N - 1 - c)) lr = false;
+      if (at(r, c) !== at(N - 1 - r, c)) tb = false;
+      if (at(r, c) !== at(N - 1 - r, N - 1 - c)) rot = false;
+      if (at(r, c) !== at(c, r)) dg = false;
+    }
+    return lr || tb || rot || dg;
+  }
+  // « presque » symétrique gauche/droite (moins de N cases qui diffèrent) : refusé aussi
+  function pixAlmostSym(g, N) { let d = 0; for (let r = 0; r < N; r++) for (let c = 0; c < N / 2; c++) if (g[r * N + c] !== g[r * N + N - 1 - c]) d++; return d < N; }
   function genPixels(rng, N) {
-    const make = (sym) => {
-      const dens = 0.48 + rng() * 0.2, g = new Array(N * N).fill(0);
-      for (let r = 0; r < N; r++) for (let c = 0; c < (sym ? N / 2 : N); c++) {
-        const v = rng() < dens ? 1 : 0; g[r * N + c] = v; if (sym) g[r * N + N - 1 - c] = v;
-      }
+    const make = () => {
+      const dens = 0.5 + rng() * 0.18, g = new Array(N * N).fill(0);
+      for (let i = 0; i < N * N; i++) g[i] = rng() < dens ? 1 : 0;
       return g;
     };
-    for (let a = 0; a < 700; a++) {
-      const g = make(a < 500);
-      if (g.filter(Boolean).length < N * N * 0.35) continue;
+    const clues = (g) => {
       const rows = [], cols = [];
       for (let r = 0; r < N; r++) rows.push(clueOf(g.slice(r * N, r * N + N)));
       for (let c = 0; c < N; c++) { const l = []; for (let r = 0; r < N; r++) l.push(g[r * N + c]); cols.push(clueOf(l)); }
-      if (nonoSolvable(N, rows, cols)) return { g, rows, cols };
+      return { g, rows, cols };
+    };
+    let fallback = null;
+    for (let a = 0; a < 4000; a++) {
+      const g = make();
+      if (g.filter(Boolean).length < N * N * 0.35 || pixSymmetric(g, N) || pixAlmostSym(g, N)) continue;
+      const P = clues(g);
+      if (!fallback) fallback = P;
+      if (nonoSolvable(N, P.rows, P.cols)) return P;
     }
-    const g = make(false); const rows = [], cols = [];
-    for (let r = 0; r < N; r++) rows.push(clueOf(g.slice(r * N, r * N + N)));
-    for (let c = 0; c < N; c++) { const l = []; for (let r = 0; r < N; r++) l.push(g[r * N + c]); cols.push(clueOf(l)); }
-    return { g, rows, cols };
+    return fallback;
   }
   const PIX_PALETTES = [['#63be7b', '#ffeb84', '#f8696b'], ['#5a8ac6', '#fcfcff', '#f8696b'], ['#63be7b', '#fcfcff', '#5a8ac6'], ['#f8696b', '#ffeb84', '#63be7b']];
   function lerpColor(a, b, t) { const p = (x) => [1, 3, 5].map((k) => parseInt(x.slice(k, k + 2), 16)); const A = p(a), B = p(b); return '#' + A.map((v, k) => Math.round(v + (B[k] - v) * t).toString(16).padStart(2, '0')).join(''); }
@@ -2030,7 +2106,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     }
   });
 
-  window.XLGames = { list: GAMES, byId: (id) => GAMES.find((g) => g.id === id), h, colName, _test: { genCouronnes, countQueens, genBinaire, binCount, genSomme, sommeCount, genPixels, hamPath, matches, CATS } };
+  window.XLGames = { list: GAMES, byId: (id) => GAMES.find((g) => g.id === id), h, colName, _test: { genCouronnes, countQueens, genBinaire, binCount, binLogic, genSomme, sommeCount, genPixels, pixSymmetric, nonoSolvable, hamPath, matches, CATS } };
 })();
 
 </script>
