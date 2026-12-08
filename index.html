@@ -641,6 +641,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     <div class="rpanel" data-rp="insertion">
       <div class="rgroup"><div class="items">
         <button class="rbtn" data-cmd="player"><span class="ic">👥</span>Changer de<br>joueur</button>
+        <button class="rbtn" data-cmd="addplayer"><span class="ic">➕</span>Nouveau<br>joueur</button>
         <button class="rbtn" data-cmd="surprise"><span class="ic">✨</span>Feuille<br>surprise</button>
       </div><div class="label">Éléments</div></div>
       <div class="rgroup"><div class="items">
@@ -818,6 +819,14 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     del(k) { try { localStorage.removeItem(NS + k); } catch (e) {} }
   };
 
+  /* ---------- Remise à zéro générale (décembre 2026 : nouveaux niveaux Binaire / Pixels) ----------
+     Toute version plus ancienne des résultats sur cet appareil est effacée une fois. */
+  const EPOCH = 2, RESET_TS = Date.parse('2026-12-08T10:15:00Z'); // tout résultat plus ancien est ignoré, même s'il revient d'un vieil appareil
+  if (store.get('epoch', 1) < EPOCH) {
+    for (const k of ['results', 'results-hard', 'snake', 'snake-hard']) store.del(k);
+    store.set('epoch', EPOCH);
+  }
+
   /* ---------- Mode de jeu : Normal / Difficile, 100 % séparés ---------- */
   const isDay = (d) => /^\d{4}-\d\d-\d\d$/.test(String(d));
   const mode = {
@@ -831,20 +840,25 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
 
   /* ---------- Joueurs ---------- */
   const PLAYER_COLORS = ['#217346', '#2b6cb0', '#c05621', '#805ad5', '#b83280', '#2c7a7b', '#975a16', '#c53030'];
-  // La bande : liste fixe, pas besoin d'en ajouter
+  // La bande : joueurs de base + ceux ajoutés (Insertion → Nouveau joueur), partagés via la synchro
   const FIXED_PLAYERS = ['Lucas', 'Rémi', 'Baptou', 'Anouchka', 'Thomas'];
+  const cleanName = (n) => String(n || '').replace(/[<>|~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 18);
   const players = {
-    list() { return FIXED_PLAYERS.slice(); },
-    add(name) {
-      return false; // liste fixe
-      name = String(name || '').trim().slice(0, 18);
-      if (!name) return false;
-      const l = players.list();
-      if (l.some((p) => p.toLowerCase() === name.toLowerCase())) return false;
-      l.push(name); store.set('players', l); sync.pushPlayer(name); return true;
+    list() {
+      const out = FIXED_PLAYERS.slice();
+      for (const n of store.get('players', [])) { const c = cleanName(n); if (c && !out.some((p) => p.toLowerCase() === c.toLowerCase())) out.push(c); }
+      return out;
     },
-    remove(name) { store.set('players', players.list().filter((p) => p !== name)); },
-    current() { const p = store.get('player', null); return FIXED_PLAYERS.includes(p) ? p : null; },
+    extras() { return players.list().slice(FIXED_PLAYERS.length); },
+    add(name, fromRemote) {
+      name = cleanName(name);
+      if (!name || players.list().some((p) => p.toLowerCase() === name.toLowerCase())) return false;
+      store.set('players', players.extras().concat(name));
+      if (!fromRemote) sync.pushPlayer(name);
+      return true;
+    },
+    remove(name) { store.set('players', players.extras().filter((p) => p !== name)); },
+    current() { const p = store.get('player', null); return players.list().includes(p) ? p : null; },
     setCurrent(n) { store.set('player', n); },
     color(name) { const i = Math.abs(hashStr(name || '?')) % PLAYER_COLORS.length; return PLAYER_COLORS[i]; },
     initials(name) { return (name || '?').slice(0, 2).toUpperCase(); }
@@ -863,7 +877,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     },
     mergeRemote(list, md) {
       const m = snakeScores.all(md); let ch = false;
-      for (const x of list) if (x && x.p && +x.best > (m[x.p] || 0)) { m[String(x.p).slice(0, 18)] = +x.best; ch = true; }
+      for (const x of list) if (x && x.p && +x.ts >= RESET_TS && +x.best > (m[x.p] || 0)) { m[String(x.p).slice(0, 18)] = +x.best; ch = true; }
       if (ch) store.set(mode.key('snake', md), m); return ch;
     }
   };
@@ -882,7 +896,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     },
     pushResult(r, md) { const c = Object.assign({}, r); for (const k in c) if (c[k] === undefined) delete c[k]; return sync.write(mode.col('results', md) + '/' + enc(r.id), c); },
     pushPlayer(name) { return sync.write('players/' + enc(name), { name }); },
-    pushSnake(p, best, md) { return sync.write(mode.col('snake', md) + '/' + enc(p), { p, best }); },
+    pushSnake(p, best, md) { return sync.write(mode.col('snake', md) + '/' + enc(p), { p, best, ts: Date.now() }); },
     async firebase() {
       const cfg = window.DETENTE_FIREBASE; if (!cfg || !cfg.projectId) return null;
       const V = '10.12.2', load = (u) => new Promise((ok, ko) => { const s = document.createElement('script'); s.src = u; s.onload = ok; s.onerror = ko; document.head.append(s); });
@@ -918,6 +932,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
           }
           if (n || !snap.metadata.fromCache) sync.emit();
         }, (e) => { clearTimeout(timer); sync.state = 'offline'; sync.emit(); });
+        if (md === 'normal') db.collection('players').onSnapshot((snap) => { let ch = false; snap.docs.forEach((d) => { const x = d.data(); if (x && players.add(x.name, true)) ch = true; }); if (ch) sync.emit(); }, () => {});
         db.collection(mode.col('snake', md)).onSnapshot((snap) => { if (snakeScores.mergeRemote(snap.docs.map((d) => d.data()), md)) sync.emit(); }, () => {});
       }
     }
@@ -941,7 +956,7 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
       const l = results.all(md); const ids = new Set(l.map((r) => r.id));
       let n = 0;
       for (const r of incoming) {
-        if (!r || !r.id || !r.p || !r.g || ids.has(r.id)) continue;
+        if (!r || !r.id || !r.p || !r.g || ids.has(r.id) || !(+r.ts >= RESET_TS)) continue;
         l.push({ id: String(r.id), p: String(r.p).slice(0, 18), g: String(r.g), d: String(r.d), t: +r.t || 0, h: +r.h || 0, s: r.s == null ? undefined : +r.s, ts: +r.ts || Date.now() });
         ids.add(r.id); n++;
       }
@@ -2979,7 +2994,16 @@ html.hard .ribbon-tabs { box-shadow: inset 0 -2px 0 #c0392b; }
     const ps = XL.players.list();
     const grid = h('div', { class: 'players-pick' }, ...ps.map((p) => h('button', { class: 'ppick' + (p === player ? ' cur' : ''), onclick: () => { setPlayer(p); close(); } },
       h('span', { class: 'avatar', style: { background: XL.players.color(p) } }, XL.players.initials(p)), h('b', null, p))));
-    const close = dialog('Qui joue ?', h('div', null, h('p', { class: 'muted' }, 'Choisis ton profil. Le classeur s\'en souviendra sur cet appareil.'), grid), [], { locked: force });
+    const inp = h('input', { placeholder: 'Nouveau joueur (ex. Julie)', maxlength: 18, autocomplete: 'off' });
+    const addNew = () => {
+      const n = inp.value.trim(); if (!n) { inp.focus(); return; }
+      if (!XL.players.add(n)) { toast('⚠ Ce nom existe déjà'); inp.select(); return; }
+      const name = XL.players.list().find((p) => p.toLowerCase() === n.replace(/\s+/g, ' ').toLowerCase()) || n;
+      toast(`✓ ${name} ajouté`); setPlayer(name); close(); refreshAll();
+    };
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNew(); } });
+    const close = dialog('Qui joue ?', h('div', null, h('p', { class: 'muted' }, 'Choisis ton profil. Le classeur s\'en souviendra sur cet appareil.'), grid,
+      h('div', { class: 'addrow' }, inp, h('button', { type: 'button', class: 'btn primary', onclick: addNew }, '+ Ajouter'))), [], { locked: force });
   }
   function setPlayer(p) {
     const changed = p !== player; player = p; XL.players.setCurrent(p);
